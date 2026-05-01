@@ -610,6 +610,8 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         dto.setId(tunnel.getId().intValue());
         dto.setName(tunnel.getName());
         dto.setIp(tunnel.getInIp());
+        dto.setTcpListenAddr(tunnel.getTcpListenAddr());
+        dto.setUdpListenAddr(tunnel.getUdpListenAddr());
         dto.setType(tunnel.getType());
         dto.setProtocol(tunnel.getProtocol());
         

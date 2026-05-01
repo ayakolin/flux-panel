@@ -58,9 +58,19 @@ public class ForwardWithTunnelDto {
     private String tunnelName;
     
     /**
-     * 入口IP
+     * 入口节点 IP（兼容展示字段）
      */
     private String inIp;
+
+    /**
+     * TCP 实际监听地址
+     */
+    private String tcpListenAddr;
+
+    /**
+     * UDP 实际监听地址
+     */
+    private String udpListenAddr;
 
     private String userName;
 

@@ -47,6 +47,9 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     private static final int FORWARD_STATUS_PAUSED = 0;
     private static final int FORWARD_STATUS_ERROR = -1;
     private static final int TUNNEL_STATUS_ACTIVE = 1;
+    private static final String WILDCARD_IPV4 = "0.0.0.0";
+    private static final String WILDCARD_IPV6 = "[::]";
+    private static final String WILDCARD_IPV6_UNBRACKETED = "::";
 
     private static final long BYTES_TO_GB = 1024L * 1024L * 1024L;
 
@@ -1259,58 +1262,61 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     /**
      * 检查指定的入口端口是否可用（可排除指定的转发ID）
+     *
+     * 端口冲突按「入口节点 + 实际监听地址 + 端口」判断，而不是只按节点端口判断。
+     * 这样同一节点可以同时存在 1.1.1.1:443 和 1.1.1.2:443。
+     *
+     * 例外：0.0.0.0 / [::] / :: 属于通配监听地址，会和同端口任意具体监听地址冲突。
      */
     private boolean isInPortAvailable(Tunnel tunnel, Integer port, Long excludeForwardId) {
-        // 获取入口节点信息
         Node inNode = nodeService.getNodeById(tunnel.getInNodeId());
         if (inNode == null) {
             return false;
         }
 
-        // 检查端口是否在节点允许的范围内
         if (port < inNode.getPortSta() || port > inNode.getPortEnd()) {
             return false;
         }
 
-        // 获取该节点上所有已被占用的端口（包括作为入口和出口使用的端口）
-        Set<Integer> usedPorts = getAllUsedPortsOnNode(tunnel.getInNodeId(), excludeForwardId);
-
-        // 检查端口是否已被占用（在节点级别检查，考虑入口和出口端口）
-        return !usedPorts.contains(port);
+        return !isInPortUsedOnSameListenAddress(tunnel, port, excludeForwardId);
     }
 
     /**
      * 为隧道分配一个可用的入口端口（可排除指定的转发ID）
      */
     private Integer allocateInPort(Tunnel tunnel, Long excludeForwardId) {
-        return allocatePortForNode(tunnel.getInNodeId(), excludeForwardId);
+        Node node = nodeService.getNodeById(tunnel.getInNodeId());
+        if (node == null) {
+            return null;
+        }
+
+        for (int port = node.getPortSta(); port <= node.getPortEnd(); port++) {
+            if (!isInPortUsedOnSameListenAddress(tunnel, port, excludeForwardId)) {
+                return port;
+            }
+        }
+        return null;
     }
 
     /**
      * 为隧道分配一个可用的出口端口（可排除指定的转发ID）
      */
     private Integer allocateOutPort(Tunnel tunnel, Long excludeForwardId) {
-        return allocatePortForNode(tunnel.getOutNodeId(), excludeForwardId);
+        return allocateOutPortForNode(tunnel.getOutNodeId(), excludeForwardId);
     }
 
     /**
-     * 为指定节点分配一个可用端口（通用方法）
+     * 为指定出口节点分配一个可用端口。
      *
-     * @param nodeId           节点ID
-     * @param excludeForwardId 要排除的转发ID
-     * @return 可用端口号，如果没有可用端口则返回null
+     * 出口服务仍然监听 :port，没有 listen IP 字段，因此出口端口必须在节点级保持唯一。
      */
-    private Integer allocatePortForNode(Long nodeId, Long excludeForwardId) {
-        // 获取节点信息
+    private Integer allocateOutPortForNode(Long nodeId, Long excludeForwardId) {
         Node node = nodeService.getNodeById(nodeId);
         if (node == null) {
             return null;
         }
 
-        // 获取该节点上所有已被占用的端口（包括作为入口和出口使用的端口）
-        Set<Integer> usedPorts = getAllUsedPortsOnNode(nodeId, excludeForwardId);
-
-        // 在节点端口范围内寻找未使用的端口
+        Set<Integer> usedPorts = getAllUsedOutPortsOnNode(nodeId, excludeForwardId);
         for (int port = node.getPortSta(); port <= node.getPortEnd(); port++) {
             if (!usedPorts.contains(port)) {
                 return port;
@@ -1319,37 +1325,77 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         return null;
     }
 
-    /**
-     * 获取指定节点上所有已被占用的端口（包括入口和出口端口）
-     *
-     * @param nodeId           节点ID
-     * @param excludeForwardId 要排除的转发ID
-     * @return 已占用的端口集合
-     */
-    private Set<Integer> getAllUsedPortsOnNode(Long nodeId, Long excludeForwardId) {
-        Set<Integer> usedPorts = new HashSet<>();
-
-        // 1. 收集该节点作为入口时占用的端口
-        List<Tunnel> inTunnels = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", nodeId));
-        if (!inTunnels.isEmpty()) {
-            Set<Long> inTunnelIds = inTunnels.stream()
-                    .map(Tunnel::getId)
-                    .collect(Collectors.toSet());
-
-            QueryWrapper<Forward> inQueryWrapper = new QueryWrapper<Forward>().in("tunnel_id", inTunnelIds);
-            if (excludeForwardId != null) {
-                inQueryWrapper.ne("id", excludeForwardId);
-            }
-
-            List<Forward> inForwards = this.list(inQueryWrapper);
-            for (Forward forward : inForwards) {
-                if (forward.getInPort() != null) {
-                    usedPorts.add(forward.getInPort());
-                }
-            }
+    private boolean isInPortUsedOnSameListenAddress(Tunnel currentTunnel, Integer port, Long excludeForwardId) {
+        List<Tunnel> inTunnels = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", currentTunnel.getInNodeId()));
+        if (inTunnels.isEmpty()) {
+            return false;
         }
 
-        // 2. 收集该节点作为出口时占用的端口
+        Set<Long> inTunnelIds = inTunnels.stream()
+                .map(Tunnel::getId)
+                .collect(Collectors.toSet());
+
+        QueryWrapper<Forward> inQueryWrapper = new QueryWrapper<Forward>()
+                .in("tunnel_id", inTunnelIds)
+                .eq("in_port", port);
+        if (excludeForwardId != null) {
+            inQueryWrapper.ne("id", excludeForwardId);
+        }
+
+        List<Forward> existingForwards = this.list(inQueryWrapper);
+        if (existingForwards.isEmpty()) {
+            return false;
+        }
+
+        Map<Long, Tunnel> tunnelById = inTunnels.stream()
+                .collect(Collectors.toMap(Tunnel::getId, t -> t));
+
+        for (Forward existingForward : existingForwards) {
+            Tunnel existingTunnel = tunnelById.get(Long.valueOf(existingForward.getTunnelId()));
+            if (existingTunnel != null && hasListenAddressConflict(currentTunnel, existingTunnel)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasListenAddressConflict(Tunnel currentTunnel, Tunnel existingTunnel) {
+        return listenAddressConflicts(currentTunnel.getTcpListenAddr(), existingTunnel.getTcpListenAddr())
+                || listenAddressConflicts(currentTunnel.getUdpListenAddr(), existingTunnel.getUdpListenAddr());
+    }
+
+    private boolean listenAddressConflicts(String left, String right) {
+        String normalizedLeft = normalizeListenAddress(left);
+        String normalizedRight = normalizeListenAddress(right);
+
+        return isWildcardListenAddress(normalizedLeft)
+                || isWildcardListenAddress(normalizedRight)
+                || Objects.equals(normalizedLeft, normalizedRight);
+    }
+
+    private String normalizeListenAddress(String address) {
+        if (address == null || address.trim().isEmpty()) {
+            return WILDCARD_IPV4;
+        }
+        String normalized = address.trim();
+        if (normalized.startsWith("[") && normalized.endsWith("]")) {
+            normalized = normalized.substring(1, normalized.length() - 1);
+        }
+        return normalized.toLowerCase(Locale.ROOT);
+    }
+
+    private boolean isWildcardListenAddress(String address) {
+        return Objects.equals(address, WILDCARD_IPV4)
+                || Objects.equals(address, WILDCARD_IPV6_UNBRACKETED)
+                || Objects.equals(address, WILDCARD_IPV6.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 获取指定节点上所有已被出口服务占用的端口。
+     */
+    private Set<Integer> getAllUsedOutPortsOnNode(Long nodeId, Long excludeForwardId) {
+        Set<Integer> usedPorts = new HashSet<>();
+
         List<Tunnel> outTunnels = tunnelService.list(new QueryWrapper<Tunnel>().eq("out_node_id", nodeId));
         if (!outTunnels.isEmpty()) {
             Set<Long> outTunnelIds = outTunnels.stream()
@@ -1371,7 +1417,6 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
         return usedPorts;
     }
-
 
     /**
      * 构建服务名称，优化后减少重复查询

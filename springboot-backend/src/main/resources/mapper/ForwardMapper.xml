@@ -23,6 +23,8 @@
             f.interface_name AS interfaceName,
             t.name AS tunnelName,
             t.in_ip AS inIp,
+            t.tcp_listen_addr AS tcpListenAddr,
+            t.udp_listen_addr AS udpListenAddr,
             t.out_ip AS outIp,
             t.type,
             t.protocol
@@ -55,6 +57,8 @@
             f.interface_name AS interfaceName,
             t.name AS tunnelName,
             t.in_ip AS inIp,
+            t.tcp_listen_addr AS tcpListenAddr,
+            t.udp_listen_addr AS udpListenAddr,
             t.out_ip AS outIp,
             t.type,
             t.protocol

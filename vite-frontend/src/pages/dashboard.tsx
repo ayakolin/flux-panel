@@ -36,6 +36,8 @@ interface Forward {
   tunnelId: number;
   tunnelName: string;
   inIp: string;
+  tcpListenAddr?: string;
+  udpListenAddr?: string;
   inPort: number;
   remoteAddr: string;
   inFlow: number;
@@ -424,32 +426,39 @@ export default function DashboardPage() {
     return Object.values(groups);
   };
 
+  const normalizeListenAddress = (address?: string): string => {
+    if (!address) return '';
+    const trimmed = address.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      return trimmed.slice(1, -1);
+    }
+    return trimmed;
+  };
+
+  const getForwardListenAddress = (forward: Forward): string => {
+    return normalizeListenAddress(forward.tcpListenAddr || forward.udpListenAddr || forward.inIp);
+  };
+
+  const formatAddressWithPort = (address: string, port: number): string => {
+    if (!address || !port) return '';
+    if (address.includes(':') && !address.startsWith('[')) {
+      return `[${address}]:${port}`;
+    }
+    return `${address}:${port}`;
+  };
+
   const formatInAddress = (ipString: string, port: number): string => {
     if (!ipString || !port) return '';
     
-    const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
+    const ips = ipString.split(',').map(ip => normalizeListenAddress(ip)).filter(ip => ip);
     
     if (ips.length === 0) return '';
     
     if (ips.length === 1) {
-      const ip = ips[0];
-      if (ip.includes(':') && !ip.startsWith('[')) {
-        return `[${ip}]:${port}`;
-      } else {
-        return `${ip}:${port}`;
-      }
+      return formatAddressWithPort(ips[0], port);
     }
     
-    const firstIp = ips[0];
-    let formattedFirstIp;
-    
-    if (firstIp.includes(':') && !firstIp.startsWith('[')) {
-      formattedFirstIp = `[${firstIp}]`;
-    } else {
-      formattedFirstIp = firstIp;
-    }
-    
-    return `${formattedFirstIp}:${port} (+${ips.length - 1})`;
+    return `${formatAddressWithPort(ips[0], port)} (+${ips.length - 1})`;
   };
 
   const formatRemoteAddress = (remoteAddr: string): string => {
@@ -481,7 +490,7 @@ export default function DashboardPage() {
   const showAddressModal = (ipString: string, port: number, title: string) => {
     if (!ipString || !port) return;
     
-    const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
+    const ips = ipString.split(',').map(ip => normalizeListenAddress(ip)).filter(ip => ip);
     
     if (ips.length <= 1) {
               copyToClipboard(formatInAddress(ipString, port));
@@ -489,12 +498,7 @@ export default function DashboardPage() {
     }
     
     const formattedList = ips.map((ip, index) => {
-      let formattedAddress;
-      if (ip.includes(':') && !ip.startsWith('[')) {
-        formattedAddress = `[${ip}]:${port}`;
-      } else {
-        formattedAddress = `${ip}:${port}`;
-      }
+      const formattedAddress = formatAddressWithPort(ip, port);
       return {
         id: index,
         ip: ip,
@@ -876,11 +880,11 @@ export default function DashboardPage() {
                               <h4 className="font-medium text-foreground text-sm mb-2 truncate">{forward.name}</h4>
                               <div className="space-y-1">
                                 <code 
-                                  className={`block px-2 py-1 bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300 rounded font-mono text-xs truncate ${hasMultipleIps(forward.inIp) ? 'cursor-pointer hover:bg-green-200 dark:hover:bg-green-500/30' : ''}`}
-                                  onClick={() => hasMultipleIps(forward.inIp) && showAddressModal(forward.inIp, forward.inPort, '入口地址')}
-                                  title={formatInAddress(forward.inIp, forward.inPort)}
+                                  className={`block px-2 py-1 bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300 rounded font-mono text-xs truncate ${hasMultipleIps(getForwardListenAddress(forward)) ? 'cursor-pointer hover:bg-green-200 dark:hover:bg-green-500/30' : ''}`}
+                                  onClick={() => hasMultipleIps(getForwardListenAddress(forward)) && showAddressModal(getForwardListenAddress(forward), forward.inPort, '入口地址')}
+                                  title={formatInAddress(getForwardListenAddress(forward), forward.inPort)}
                                 >
-                                  {formatInAddress(forward.inIp, forward.inPort)}
+                                  {formatInAddress(getForwardListenAddress(forward), forward.inPort)}
                                 </code>
                                 <div className="text-center text-default-400 text-xs">↓</div>
                                 <code 

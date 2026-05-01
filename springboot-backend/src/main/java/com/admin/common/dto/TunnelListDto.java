@@ -13,6 +13,16 @@ public class TunnelListDto {
      * 入口IP
      */
     private String ip;
+
+    /**
+     * TCP 实际监听地址
+     */
+    private String tcpListenAddr;
+
+    /**
+     * UDP 实际监听地址
+     */
+    private String udpListenAddr;
     
     /**
      * 入口节点端口起始范围

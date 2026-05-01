@@ -52,6 +52,8 @@ interface Forward {
   tunnelId: number;
   tunnelName: string;
   inIp: string;
+  tcpListenAddr?: string;
+  udpListenAddr?: string;
   inPort: number;
   remoteAddr: string;
   interfaceName?: string;
@@ -69,9 +71,34 @@ interface Forward {
 interface Tunnel {
   id: number;
   name: string;
+  ip?: string;
+  tcpListenAddr?: string;
+  udpListenAddr?: string;
   inNodePortSta?: number;
   inNodePortEnd?: number;
 }
+
+const normalizeTunnelListenAddress = (address?: string): string => {
+  if (!address) return '';
+  const trimmed = address.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed.slice(1, -1).toLowerCase();
+  }
+  return trimmed.toLowerCase();
+};
+
+const isWildcardListenAddress = (address?: string): boolean => {
+  const normalized = normalizeTunnelListenAddress(address);
+  return normalized === '0.0.0.0' || normalized === '::';
+};
+
+const listenAddressesConflict = (left?: string, right?: string): boolean => {
+  const normalizedLeft = normalizeTunnelListenAddress(left);
+  const normalizedRight = normalizeTunnelListenAddress(right);
+  return isWildcardListenAddress(normalizedLeft)
+    || isWildcardListenAddress(normalizedRight)
+    || normalizedLeft === normalizedRight;
+};
 
 interface ForwardForm {
   id?: number;
@@ -430,6 +457,20 @@ export default function ForwardPage() {
         newErrors.inPort = `端口号必须在${selectedTunnel.inNodePortSta}-${selectedTunnel.inNodePortEnd}范围内`;
       }
     }
+
+    if (!newErrors.inPort && selectedTunnel && form.inPort) {
+      const conflictingForward = forwards.find(forward => {
+        if (isEdit && forward.id === form.id) return false;
+        if (forward.inPort !== form.inPort) return false;
+        const tunnel = tunnels.find(t => t.id === forward.tunnelId);
+        if (!tunnel) return false;
+        return listenAddressesConflict(selectedTunnel.tcpListenAddr, tunnel.tcpListenAddr)
+          || listenAddressesConflict(selectedTunnel.udpListenAddr, tunnel.udpListenAddr);
+      });
+      if (conflictingForward) {
+        newErrors.inPort = `端口 ${form.inPort} 与「${conflictingForward.name}」的监听地址冲突`;
+      }
+    }
     
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -692,31 +733,39 @@ export default function ForwardPage() {
     return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   };
 
+  const normalizeListenAddress = (address?: string): string => {
+    if (!address) return '';
+    const trimmed = address.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      return trimmed.slice(1, -1);
+    }
+    return trimmed;
+  };
+
+  const getForwardListenAddress = (forward: Forward): string => {
+    return normalizeListenAddress(forward.tcpListenAddr || forward.udpListenAddr || forward.inIp);
+  };
+
+  const formatAddressWithPort = (address: string, port: number): string => {
+    if (!address || !port) return '';
+    if (address.includes(':') && !address.startsWith('[')) {
+      return `[${address}]:${port}`;
+    }
+    return `${address}:${port}`;
+  };
+
   // 格式化入口地址
   const formatInAddress = (ipString: string, port: number): string => {
     if (!ipString || !port) return '';
     
-    const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
+    const ips = ipString.split(',').map(ip => normalizeListenAddress(ip)).filter(ip => ip);
     if (ips.length === 0) return '';
     
     if (ips.length === 1) {
-      const ip = ips[0];
-      if (ip.includes(':') && !ip.startsWith('[')) {
-        return `[${ip}]:${port}`;
-      } else {
-        return `${ip}:${port}`;
-      }
+      return formatAddressWithPort(ips[0], port);
     }
     
-    const firstIp = ips[0];
-    let formattedFirstIp;
-    if (firstIp.includes(':') && !firstIp.startsWith('[')) {
-      formattedFirstIp = `[${firstIp}]`;
-    } else {
-      formattedFirstIp = firstIp;
-    }
-    
-    return `${formattedFirstIp}:${port} (+${ips.length - 1})`;
+    return `${formatAddressWithPort(ips[0], port)} (+${ips.length - 1})`;
   };
 
   // 格式化远程地址
@@ -744,18 +793,12 @@ export default function ForwardPage() {
     let addresses: string[];
     if (port !== null) {
       // 入口地址处理
-      const ips = addressString.split(',').map(ip => ip.trim()).filter(ip => ip);
+      const ips = addressString.split(',').map(ip => normalizeListenAddress(ip)).filter(ip => ip);
       if (ips.length <= 1) {
         copyToClipboard(formatInAddress(addressString, port), title);
         return;
       }
-      addresses = ips.map(ip => {
-        if (ip.includes(':') && !ip.startsWith('[')) {
-          return `[${ip}]:${port}`;
-        } else {
-          return `${ip}:${port}`;
-        }
-      });
+      addresses = ips.map(ip => formatAddressWithPort(ip, port));
     } else {
       // 远程地址处理
       addresses = addressString.split(',').map(addr => addr.trim()).filter(addr => addr);
@@ -1226,19 +1269,19 @@ export default function ForwardPage() {
             <div className="space-y-1">
               <div 
                 className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
-                  hasMultipleAddresses(forward.inIp) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
+                  hasMultipleAddresses(getForwardListenAddress(forward)) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
                 }`}
-                onClick={() => showAddressModal(forward.inIp, forward.inPort, '入口端口')}
-                title={formatInAddress(forward.inIp, forward.inPort)}
+                onClick={() => showAddressModal(getForwardListenAddress(forward), forward.inPort, '入口端口')}
+                title={formatInAddress(getForwardListenAddress(forward), forward.inPort)}
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     <span className="text-xs font-medium text-default-600 flex-shrink-0">入口:</span>
                     <code className="text-xs font-mono text-foreground truncate min-w-0">
-                      {formatInAddress(forward.inIp, forward.inPort)}
+                      {formatInAddress(getForwardListenAddress(forward), forward.inPort)}
                     </code>
                   </div>
-                  {hasMultipleAddresses(forward.inIp) && (
+                  {hasMultipleAddresses(getForwardListenAddress(forward)) && (
                     <svg className="w-3 h-3 text-default-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
                     </svg>
