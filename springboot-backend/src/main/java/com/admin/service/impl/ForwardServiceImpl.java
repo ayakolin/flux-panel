@@ -218,7 +218,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         // 6. 更新Forward对象
-        Forward updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel);
+        Forward updatedForward;
+        try {
+            updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel);
+        } catch (RuntimeException e) {
+            return R.err(e.getMessage());
+        }
 
         // 7. 获取所需的节点信息
         NodeInfo nodeInfo = getRequiredNodes(tunnel);
@@ -954,14 +959,18 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         boolean inPortChanged = forwardUpdateDto.getInPort() != null &&
                 !Objects.equals(forwardUpdateDto.getInPort(), existForward.getInPort());
 
-        if (tunnelChanged || inPortChanged) {
-            // 隧道变化或入口端口变化时需要重新分配
-            Integer specifiedInPort = forwardUpdateDto.getInPort();
-            // 如果没有指定新端口但隧道未变化，保持原端口
-            if (specifiedInPort == null && !tunnelChanged) {
-                specifiedInPort = existForward.getInPort();
-            }
+        Integer specifiedInPort = forwardUpdateDto.getInPort() != null
+                ? forwardUpdateDto.getInPort()
+                : existForward.getInPort();
 
+        // 即使隧道和端口未变化，也需要重新校验端口可用性。
+        // 隧道监听地址可能刚被更新，批量同步已有转发时必须阻止 listenIP:port 冲突。
+        if (!isInPortAvailable(tunnel, specifiedInPort, forwardUpdateDto.getId())) {
+            throw new RuntimeException("指定的入口端口 " + specifiedInPort + " 已被占用或不在允许范围内");
+        }
+
+        if (tunnelChanged || inPortChanged) {
+            // 隧道变化或入口端口变化时需要重新分配出口端口
             PortAllocation portAllocation = allocatePorts(tunnel, specifiedInPort, forwardUpdateDto.getId());
             if (portAllocation.isHasError()) {
                 throw new RuntimeException(portAllocation.getErrorMessage());
